@@ -23,3 +23,7 @@ Run the tests with `cargo test --locked`.
 ## Current scope
 
 This is an offline owner-event checker. Runtime instrumentation and race detection are future work.
+
+## Input limits
+
+Standard input is limited to 1 MiB.
