@@ -1,11 +1,29 @@
-# atto-sanitizer.rs
+# Check lifetime events for ownership violations
 
-Runtime instrumentation for memory lifetime, ownership and concurrency correctness.
+Validate allocation and loan transitions in a saved event stream. The first invalid transition is reported with its line and object.
 
-## First milestone
+## Input
 
-Report an invalid lifetime or race in an owned fixture with source and actor context.
+Each row contains `OP OBJECT`. Operations are `alloc`, `free`, `read`, `write`, `borrow-shared`, `borrow-unique`, `release-shared`, and `release-unique`. Reads and writes identify the owner, not a borrower.
 
-## Status
+## Run
 
-This repository currently documents the proposed scope.
+```sh
+cargo run --locked < examples/input.txt
+```
+
+Expected stdout:
+
+```text
+checked 8 events
+```
+
+Run the tests with `cargo test --locked`.
+
+## Current scope
+
+This is an offline owner-event checker. Runtime instrumentation and race detection are future work.
+
+## Input limits
+
+Standard input is limited to 1 MiB.
