@@ -63,7 +63,7 @@ struct Access {
 fn races(input: &str) -> Result<String, String> {
     let mut actors = BTreeMap::<&str, usize>::new();
     let mut clocks = Vec::<Clock>::new();
-    let mut signals = BTreeMap::<&str, Clock>::new();
+    let mut signals = BTreeMap::<&str, Option<Clock>>::new();
     let mut accesses = BTreeMap::<(&str, usize, bool), Access>::new();
     let mut first = None;
     let mut count = 0usize;
@@ -90,7 +90,7 @@ fn races(input: &str) -> Result<String, String> {
             id
         };
         if *op == "acquire" {
-            let signal = signals.remove(key)
+            let signal = signals.get_mut(key).and_then(Option::take)
                 .ok_or_else(|| format!("line {line}: acquire without live release"))?;
             for (local, remote) in clocks[id].iter_mut().zip(signal) {
                 *local = (*local).max(remote);
@@ -100,9 +100,9 @@ fn races(input: &str) -> Result<String, String> {
         if *op == "release" {
             // Keys are unique handoff identities, not reusable lock names.
             if signals.contains_key(key) {
-                return Err(format!("line {line}: duplicate outstanding release"));
+                return Err(format!("line {line}: reused release identity"));
             }
-            signals.insert(key, clocks[id]);
+            signals.insert(key, Some(clocks[id]));
         } else if matches!(*op, "read" | "write") {
             let write = *op == "write";
             // The most recent access of each kind by a given actor dominates
@@ -157,7 +157,9 @@ fn main() -> ExitCode {
             use std::io::Write;
             match std::io::stdout().lock().write_all(output.as_bytes()) {
                 Ok(()) => { if !args.is_empty() && output.starts_with("data race:") { ExitCode::from(1) } else { ExitCode::SUCCESS } },
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                    if args.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) }
+                },
                 Err(error) => {
                     eprintln!("stdout: {error}");
                     ExitCode::from(2)
@@ -191,6 +193,70 @@ mod tests {
         assert!(races("release a m\nrelease b m").is_err());
         assert!(races("write a x\nread b y").unwrap().starts_with("no data race"));
         assert!(races("read a x\nwrite b x").unwrap().starts_with("data race:"));
+    }
+
+    #[test]
+    fn rejects_recycled_handoff_identity() {
+        assert!(races("release a m\nacquire b m\nrelease a m").is_err());
+        assert!(races("release a m\nacquire b m\nacquire b m").is_err());
+    }
+    // Oracle uses the explicit event DAG, not vector clocks.
+    #[test]
+    fn exhaustive_event_dag_oracle() {
+        let alphabet = [
+            ("read", "a", "x"), ("write", "a", "x"),
+            ("read", "b", "x"), ("write", "b", "x"),
+            ("release", "a", "ab"), ("acquire", "b", "ab"),
+            ("release", "b", "ba"), ("acquire", "a", "ba"),
+        ];
+        for mut code in 0usize..8usize.pow(5) {
+            let mut input = String::new();
+            let mut trace = Vec::new();
+            let mut hb = [[false; 5]; 5];
+            let mut releases = BTreeMap::new();
+            let mut valid = true;
+            for i in 0..5 {
+                let (op, actor, key) = alphabet[code % 8];
+                code /= 8;
+                input.push_str(&format!("{op} {actor} {key}\n"));
+                for (j, &(_, prev_actor, _)) in trace.iter().enumerate() {
+                    hb[j][i] = prev_actor == actor;
+                }
+                if op == "release" {
+                    if releases.insert(key, Some(i)).is_some() { valid = false; }
+                } else if op == "acquire" {
+                    if let Some(j) = releases.get_mut(key).and_then(Option::take) {
+                        hb[j][i] = true;
+                    } else { valid = false; }
+                }
+                trace.push((op, actor, key));
+            }
+            let got = races(&input);
+            if !valid {
+                assert!(got.is_err(), "{input}");
+                continue;
+            }
+            for k in 0..5 {
+                for i in 0..5 {
+                    for j in 0..5 {
+                        let via = hb[i][k] && hb[k][j];
+                        hb[i][j] |= via;
+                    }
+                }
+            }
+            let mut conflict = false;
+            for i in 0..5 {
+                for j in i+1..5 {
+                    let (a, ta, ka) = trace[i];
+                    let (b, tb, kb) = trace[j];
+                    conflict |= ta != tb && ka == kb &&
+                        matches!(a, "read" | "write") &&
+                        matches!(b, "read" | "write") &&
+                        (a == "write" || b == "write") && !hb[i][j];
+                }
+            }
+            assert_eq!(got.unwrap().starts_with("data race:"), conflict, "{input}");
+        }
     }
     #[test]
     fn rejects_bad_input() {
