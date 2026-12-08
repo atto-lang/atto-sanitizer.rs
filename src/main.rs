@@ -263,3 +263,71 @@ mod tests {
         assert!(run("alloc a\nborrow-shared a\nfree a", &[]).is_err());
     }
 }
+
+#[cfg(test)]
+mod three_actor_hb_regressions {
+    use super::*;
+
+    #[test]
+    fn three_actor_trace_verdict_matches_event_graph() {
+        let alphabet = [
+            ("read", "a", "x"), ("write", "a", "x"),
+            ("read", "b", "x"), ("write", "b", "x"),
+            ("read", "c", "x"), ("write", "c", "x"),
+            ("release", "a", "ab"), ("acquire", "b", "ab"),
+            ("release", "b", "bc"), ("acquire", "c", "bc"),
+            ("release", "c", "ca"), ("acquire", "a", "ca"),
+        ];
+        let access = |op| matches!(op, "read" | "write");
+        for mut code in 0..12_usize.pow(5) {
+            let mut trace = Vec::new();
+            let mut input = String::new();
+            let mut hb = [[false; 5]; 5];
+            let mut signals = BTreeMap::new();
+            let mut valid = true;
+            for i in 0..5 {
+                let (op, actor, key) = alphabet[code % 12];
+                code /= 12;
+                input.push_str(&format!("{op} {actor} {key}\n"));
+                for (j, &(_, previous_actor, _)) in trace.iter().enumerate() {
+                    hb[j][i] = previous_actor == actor;
+                }
+                if op == "release" {
+                    if signals.insert(key, Some(i)).is_some() {
+                        valid = false;
+                    }
+                } else if op == "acquire" {
+                    if let Some(j) = signals.get_mut(key).and_then(Option::take) {
+                        hb[j][i] = true;
+                    } else {
+                        valid = false;
+                    }
+                }
+                trace.push((op, actor, key));
+            }
+            let actual = races(&input);
+            if !valid {
+                assert!(actual.is_err(), "{input}");
+                continue;
+            }
+            for k in 0..5 {
+                for i in 0..5 {
+                    for j in 0..5 {
+                        let via = hb[i][k] && hb[k][j];
+                        hb[i][j] |= via;
+                    }
+                }
+            }
+            let mut conflict = false;
+            for i in 0..5 {
+                for j in i+1..5 {
+                    let (a, ta, ka) = trace[i];
+                    let (b, tb, kb) = trace[j];
+                    conflict |= ta != tb && ka == kb && access(a) && access(b)
+                        && (a == "write" || b == "write") && !hb[i][j];
+                }
+            }
+            assert_eq!(actual.unwrap().starts_with("data race:"), conflict, "{input}");
+        }
+    }
+}
